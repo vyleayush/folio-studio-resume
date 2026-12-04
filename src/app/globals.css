@@ -23,43 +23,47 @@
 :root {
   --fs-bg: #F5F5F7;
   --fs-surface: #FFFFFF;
-  --fs-elevated: #ECECF0;
+  --fs-elevated: #FFFFFF;
+  --fs-canvas: #F0F0F3;
   --fs-text: #171717;
-  --fs-text-secondary: #646468;
+  --fs-text-secondary: #737373;
+  --fs-text-tertiary: #8E8E93;
   --fs-text-muted: #8E8E93;
   --fs-accent: #007AFF;
   --fs-success: #16803C;
   --fs-warn: #B7791F;
   --fs-error: #D70015;
-  --fs-border: rgba(23, 23, 23, 0.1);
+  --fs-border: rgba(23, 23, 23, 0.08);
 
-  --fs-glass-clear: rgba(255, 255, 255, 0.56);
-  --fs-glass-frosted: rgba(255, 255, 255, 0.78);
-  --fs-glass-elevated: rgba(255, 255, 255, 0.9);
-  --fs-glass-edge: rgba(255, 255, 255, 0.92);
-  --fs-glass-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.12), 0 4px 10px rgba(0, 0, 0, 0.05);
+  --fs-glass-clear: rgba(255, 255, 255, 0.62);
+  --fs-glass-frosted: rgba(255, 255, 255, 0.8);
+  --fs-glass-elevated: rgba(255, 255, 255, 0.92);
+  --fs-glass-edge: rgba(255, 255, 255, 0.9);
+  --fs-glass-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.1), 0 4px 10px rgba(0, 0, 0, 0.04);
 
   --ease-out-expo: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 .dark {
-  --fs-bg: #08090B;
-  --fs-surface: #111216;
-  --fs-elevated: #1B1C20;
+  --fs-bg: #0B0B0D;
+  --fs-surface: #161618;
+  --fs-elevated: #1E1E21;
+  --fs-canvas: #111114;
   --fs-text: #F5F5F7;
   --fs-text-secondary: #A1A1AA;
+  --fs-text-tertiary: #71717A;
   --fs-text-muted: #71717A;
   --fs-accent: #0A84FF;
   --fs-success: #30D158;
   --fs-warn: #FFD60A;
   --fs-error: #FF453A;
-  --fs-border: rgba(255, 255, 255, 0.1);
+  --fs-border: rgba(255, 255, 255, 0.09);
 
-  --fs-glass-clear: rgba(24, 25, 30, 0.48);
-  --fs-glass-frosted: rgba(17, 18, 22, 0.78);
-  --fs-glass-elevated: rgba(27, 28, 32, 0.9);
-  --fs-glass-edge: rgba(255, 255, 255, 0.14);
+  --fs-glass-clear: rgba(22, 22, 24, 0.56);
+  --fs-glass-frosted: rgba(22, 22, 24, 0.8);
+  --fs-glass-elevated: rgba(28, 28, 32, 0.92);
+  --fs-glass-edge: rgba(255, 255, 255, 0.13);
   --fs-glass-shadow: 0 24px 50px -14px rgba(0, 0, 0, 0.65), 0 6px 16px rgba(0, 0, 0, 0.38);
 }
 
@@ -76,6 +80,7 @@
     background-color: var(--fs-bg);
     color: var(--fs-text);
     overflow-x: hidden;
+    transition: background-color 220ms ease, color 180ms ease;
   }
 
   ::selection {

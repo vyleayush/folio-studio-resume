@@ -14,7 +14,7 @@ export function DynamicIsland() {
   const primary = activities[0];
 
   return (
-    <div className="no-print fixed top-3 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4">
+    <div className="no-print fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-50 pointer-events-none">
       <AnimatePresence>
         <motion.div
           layout={!reduce}

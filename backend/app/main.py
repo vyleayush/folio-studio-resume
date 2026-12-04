@@ -96,7 +96,15 @@ async def build_career_tools(req: AnalyzeRequest, jobDescription: str = "") -> d
 @app.post("/api/export/pdf")
 async def export_pdf(resume: StructuredResume) -> Response:
     pdf_bytes = export_pdf_bytes(resume)
-    safe_name = (resume.title or "resume").replace('"', "").replace("/", "_")
+    safe_name = (
+        (resume.title or "resume")
+        .replace('"', "")
+        .replace("/", "_")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        or "resume"
+    )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -107,7 +115,15 @@ async def export_pdf(resume: StructuredResume) -> Response:
 @app.post("/api/export/docx")
 async def export_docx(resume: StructuredResume) -> Response:
     docx_bytes = export_docx_bytes(resume)
-    safe_name = (resume.title or "resume").replace('"', "").replace("/", "_")
+    safe_name = (
+        (resume.title or "resume")
+        .replace('"', "")
+        .replace("/", "_")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        or "resume"
+    )
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

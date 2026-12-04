@@ -1,298 +1,327 @@
 'use client';
 
-import {
-  AlertTriangle,
-  ArrowUpRight,
-  CheckCircle2,
-  Download,
-  RefreshCw,
-  SlidersHorizontal,
-} from 'lucide-react';
-import { motion } from 'motion/react';
+import { ArrowRight, ChevronDown, FileCheck2 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import Link from 'next/link';
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { UploadZone } from '@/components/resume/upload-zone';
 import { SPRINGS } from '@/lib/motion';
-import { analyzeResumeTS } from '@/lib/resume/engines';
+import { analyzeResumeTS, matchResumeToJdTS } from '@/lib/resume/engines';
 import { useResumeStore } from '@/store/resume-store';
-import type { AnalysisFinding, AnalysisReport } from '@/types/resume';
+import type { AnalysisReport, JobMatchReport } from '@/types/resume';
 
-const DEFAULT_WEIGHTS: Record<string, number> = {
-  content: 25,
-  experience: 25,
-  ats: 20,
-  structure: 15,
-  language: 10,
-  completeness: 5,
-};
-
-const SEVERITY_COLORS: Record<AnalysisFinding['severity'], string> = {
-  critical: 'text-rose-500 bg-rose-500/10 border-rose-500/30',
-  important: 'text-amber-500 bg-amber-500/10 border-amber-500/30',
-  recommended: 'text-sky-500 bg-sky-500/10 border-sky-500/30',
-  optional: 'text-[var(--fs-text-secondary)] bg-[var(--fs-canvas)] border-[var(--fs-border)]',
-};
+function sectionToEditorKey(sec: string): string {
+  const s = sec.toLowerCase();
+  if (s.includes('summary')) return 'summary';
+  if (s.includes('exp')) return 'experience';
+  if (s.includes('edu')) return 'education';
+  if (s.includes('skill')) return 'skills';
+  if (s.includes('proj')) return 'projects';
+  return 'personal';
+}
 
 export default function AnalyzerPage() {
+  const reduce = useReducedMotion();
   const resumes = useResumeStore((s) => s.resumes);
   const activeResumeId = useResumeStore((s) => s.activeResumeId);
+  const setActiveResumeId = useResumeStore((s) => s.setActiveResumeId);
+
   const active = useMemo(() => resumes.find((r) => r.id === activeResumeId) ?? resumes[0], [resumes, activeResumeId]);
 
-  const [weights, setWeights] = useState<Record<string, number>>(DEFAULT_WEIGHTS);
-  const [severityFilter, setSeverityFilter] = useState<'all' | AnalysisFinding['severity']>('all');
-  const [backendResult, setBackendResult] = useState<{ key: string; report: AnalysisReport } | null>(null);
+  const [jobDescription, setJobDescription] = useState('');
+  const [hasAnalyzed, setHasAnalyzed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [report, setReport] = useState<AnalysisReport | null>(null);
+  const [jobMatch, setJobMatch] = useState<JobMatchReport | null>(null);
+  const [openAccordion, setOpenAccordion] = useState<'categories' | 'ats' | 'job' | null>(null);
 
-  const normalizedWeights = useMemo(() => {
-    const sum = Object.values(weights).reduce((acc, v) => acc + v, 0) || 100;
-    return Object.fromEntries(Object.entries(weights).map(([k, v]) => [k, v / sum]));
-  }, [weights]);
-
-  const analysisKey = `${active?.id ?? ''}:${active?.updatedAt ?? ''}:${JSON.stringify(weights)}`;
-
-  const liveReport = useMemo(
-    () => (active ? analyzeResumeTS(active, normalizedWeights) : null),
-    [active, normalizedWeights],
-  );
-
-  const report = backendResult?.key === analysisKey ? backendResult.report : liveReport;
-
-  const runServerAnalysis = useCallback(async () => {
-    if (!active) return;
+  const runAnalysisForId = async (targetId?: string) => {
+    const targetResume = (targetId ? resumes.find((r) => r.id === targetId) : active) ?? active;
+    if (!targetResume) return;
     setLoading(true);
     try {
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resume: active, weights: normalizedWeights }),
+        body: JSON.stringify({ resume: targetResume }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as AnalysisReport;
-        setBackendResult({ key: analysisKey, report: data });
+      const data = res.ok ? ((await res.json()) as AnalysisReport) : analyzeResumeTS(targetResume);
+      setReport(data);
+
+      if (jobDescription.trim().length >= 15) {
+        const mRes = await fetch('/api/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resume: targetResume, jobDescription }),
+        });
+        const mData = mRes.ok
+          ? ((await mRes.json()) as JobMatchReport)
+          : matchResumeToJdTS(targetResume, jobDescription);
+        setJobMatch(mData);
+      } else {
+        setJobMatch(null);
       }
+      setHasAnalyzed(true);
     } finally {
       setLoading(false);
     }
-  }, [active, normalizedWeights, analysisKey]);
-
-  const filteredFindings = useMemo(() => {
-    if (!report) return [];
-    if (severityFilter === 'all') return report.findings;
-    return report.findings.filter((f) => f.severity === severityFilter);
-  }, [report, severityFilter]);
-
-  const exportMarkdownReport = () => {
-    if (!report || !active) return;
-    const lines = [
-      `# Resume Analysis Report — ${active.title}`,
-      `Candidate: ${active.personal.fullName || 'Untitled'} | Stage: ${report.careerStage}`,
-      `Overall Score: ${report.overallScore}/100`,
-      '',
-      '## Category Breakdown',
-      ...Object.entries(report.categoryScores).map(([k, v]) => `- ${k}: ${v}/100`),
-      '',
-      '## Strengths',
-      ...report.strengths.map((s) => `- ${s}`),
-      '',
-      '## Prioritized Findings',
-      ...report.findings.map((f) => `- [${f.severity.toUpperCase()} / ${f.kind}] **${f.title}** (${f.section}): ${f.why} -> Fix: ${f.fix}`),
-      '',
-      `> ${report.disclaimer}`,
-    ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(active.personal.fullName || 'resume').replace(/\s+/g, '_')}_Analysis.md`;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
-  if (!active || !report) return null;
+  if (!active) return null;
 
-  const categories: { key: keyof AnalysisReport['categoryScores']; label: string }[] = [
-    { key: 'content', label: 'Content Quality' },
-    { key: 'experience', label: 'Experience Impact' },
-    { key: 'ats', label: 'ATS Compatibility' },
-    { key: 'structure', label: 'Structure & Format' },
-    { key: 'language', label: 'Language & Clarity' },
-    { key: 'completeness', label: 'Completeness' },
-  ];
+  const topFindings = (report?.findings ?? []).slice(0, 5);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="max-w-3xl mx-auto pt-4 sm:pt-8 flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Deep Resume Analyzer</h1>
-          <p className="text-xs text-[var(--fs-text-secondary)]">
-            Deterministic rubric scoring for <strong>{active.title}</strong> ({active.careerStage} stage fairness active)
+          <h1 className="text-2xl font-semibold tracking-tight">Analyze resume</h1>
+          <p className="text-sm text-[var(--fs-text-secondary)] mt-1">
+            Check clarity, ATS readability, and optional job alignment.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {hasAnalyzed && (
           <button
             type="button"
-            onClick={runServerAnalysis}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--fs-border)] bg-[var(--fs-surface)] px-3.5 py-2 text-xs font-medium hover:border-[var(--fs-accent)]"
+            onClick={() => {
+              setHasAnalyzed(false);
+              setOpenAccordion(null);
+            }}
+            className="pressable rounded-full border border-[var(--fs-border)] bg-[var(--fs-surface)] px-4 py-2 text-xs font-medium"
           >
-            <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {loading ? 'Analyzing...' : 'Verify via Engine'}
+            Analyze another
           </button>
-          <button
-            type="button"
-            onClick={exportMarkdownReport}
-            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-accent)] px-4 py-2 text-xs font-semibold text-white"
-          >
-            <Download className="size-3.5" />
-            Export Report (.md)
-          </button>
-        </div>
+        )}
       </div>
 
-      {/* Top Score + Category Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="rounded-2xl border border-[var(--fs-border)] bg-[var(--fs-surface)] p-5 flex flex-col justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-text-tertiary)]">
-              Weighted Overall Score
-            </span>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-5xl font-bold tracking-tight tabular-nums">{report.overallScore}</span>
-              <span className="text-sm text-[var(--fs-text-secondary)]">/ 100</span>
-            </div>
-            <p className="mt-3 text-xs text-[var(--fs-text-secondary)] leading-relaxed">{report.disclaimer}</p>
-          </div>
-          <div className="mt-4 flex flex-col gap-1.5 border-t border-[var(--fs-border)] pt-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-500">Observed Strengths</span>
-            {report.strengths.map((s) => (
-              <div key={s} className="flex items-start gap-1.5 text-xs text-[var(--fs-text-secondary)]">
-                <CheckCircle2 className="size-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                <span>{s}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+      {!hasAnalyzed ? (
+        <motion.div
+          key="upload-step"
+          initial={reduce ? { opacity: 0 } : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={SPRINGS.snappy}
+          className="flex flex-col gap-5"
+        >
+          <UploadZone
+            onUploaded={(newId) => {
+              setActiveResumeId(newId);
+              void runAnalysisForId(newId);
+            }}
+          />
 
-        <div className="lg:col-span-2 rounded-2xl border border-[var(--fs-border)] bg-[var(--fs-surface)] p-5">
-          <div className="flex items-center justify-between mb-4">
-            <span className="text-xs font-semibold">Category Scores & Custom Weights</span>
-            <button
-              type="button"
-              onClick={() => setWeights(DEFAULT_WEIGHTS)}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--fs-accent)] hover:underline"
-            >
-              <SlidersHorizontal className="size-3" />
-              Reset Default Weights
-            </button>
+          <div className="rounded-2xl bg-[var(--fs-surface)] p-5 flex flex-col gap-3">
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-[var(--fs-text-secondary)]">
+              Optional job description
+              <textarea
+                rows={4}
+                value={jobDescription}
+                onChange={(e) => setJobDescription(e.target.value)}
+                placeholder="Paste a job posting here if you want to check skill alignment..."
+                className="rounded-xl border border-[var(--fs-border)] bg-[var(--fs-bg)] p-3 text-xs text-[var(--fs-text)] outline-none focus:border-[var(--fs-accent)]"
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="text-xs text-[var(--fs-text-secondary)]">
+                Or analyze current draft: <strong className="text-[var(--fs-text)]">{active.title}</strong>
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void runAnalysisForId()}
+                className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-accent)] px-5 py-2 text-xs font-medium text-white disabled:opacity-50"
+              >
+                <FileCheck2 className="size-3.5" />
+                {loading ? 'Analyzing...' : 'Analyze Current Resume'}
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {categories.map((cat) => {
-              const score = report.categoryScores[cat.key];
-              const pct = Math.round((normalizedWeights[cat.key] ?? 0) * 100);
-              return (
-                <div key={cat.key} className="rounded-xl border border-[var(--fs-border)] bg-[var(--fs-canvas)] p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold">{cat.label}</span>
-                    <span className="tabular-nums font-bold">{score}/100</span>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--fs-border)]">
+        </motion.div>
+      ) : (
+        report && (
+          <motion.div
+            key="results-step"
+            initial={reduce ? { opacity: 0 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={SPRINGS.snappy}
+            className="flex flex-col gap-6"
+          >
+            {/* Overall Result */}
+            <section className="rounded-2xl bg-[var(--fs-surface)] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="text-xs text-[var(--fs-text-secondary)]">{active.title}</div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-4xl font-semibold tabular-nums">{report.overallScore}</span>
+                  <span className="text-sm text-[var(--fs-text-secondary)]">/ 100</span>
+                </div>
+                <p className="mt-2 text-xs text-[var(--fs-text-secondary)] max-w-md leading-relaxed">
+                  {report.overallScore >= 85
+                    ? 'Strong baseline across structure, clarity, and machine readability.'
+                    : 'Several targeted updates below will make this resume clearer and easier to parse.'}
+                </p>
+              </div>
+              <Link
+                href="/editor"
+                className="pressable shrink-0 inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-accent)] px-5 py-2.5 text-xs font-medium text-white"
+              >
+                Open in Editor
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </section>
+
+            {/* What needs improvement (Top 3-5) */}
+            <section className="flex flex-col gap-3">
+              <h2 className="text-sm font-semibold px-1">What needs improvement</h2>
+              {topFindings.length === 0 ? (
+                <div className="rounded-2xl bg-[var(--fs-surface)] p-5 text-xs text-[var(--fs-text-secondary)]">
+                  No major issues found in your current resume.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {topFindings.map((f) => (
+                    <div
+                      key={f.id}
+                      className="rounded-2xl bg-[var(--fs-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex flex-col gap-1">
+                        <div className="text-sm font-medium">{f.title}</div>
+                        <p className="text-xs text-[var(--fs-text-secondary)]">{f.why}</p>
+                        <p className="text-xs text-[var(--fs-text)] mt-0.5">{f.fix}</p>
+                      </div>
+                      <Link
+                        href={`/editor?section=${sectionToEditorKey(f.section)}`}
+                        className="pressable shrink-0 rounded-full border border-[var(--fs-border)] bg-[var(--fs-bg)] px-4 py-1.5 text-xs font-medium hover:border-[var(--fs-accent)]"
+                      >
+                        Fix
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Expandable Additional Details */}
+            <section className="flex flex-col gap-2">
+              <h2 className="text-sm font-semibold px-1">Additional details</h2>
+
+              {/* Detailed Scoring Categories */}
+              <div className="rounded-2xl bg-[var(--fs-surface)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenAccordion(openAccordion === 'categories' ? null : 'categories')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left text-sm font-medium"
+                >
+                  <span>Detailed scoring breakdown</span>
+                  <ChevronDown
+                    className={`size-4 text-[var(--fs-text-secondary)] transition-transform ${
+                      openAccordion === 'categories' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                <AnimatePresence initial={false}>
+                  {openAccordion === 'categories' && (
                     <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: `${score}%` }}
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
                       transition={SPRINGS.snappy}
-                      className={`h-full rounded-full ${
-                        score >= 80 ? 'bg-emerald-500' : score >= 60 ? 'bg-[var(--fs-accent)]' : 'bg-amber-500'
+                      className="overflow-hidden border-t border-[var(--fs-border)] px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs"
+                    >
+                      {Object.entries(report.categoryScores).map(([key, val]) => (
+                        <div key={key} className="flex items-center justify-between">
+                          <span className="capitalize text-[var(--fs-text-secondary)]">{key}</span>
+                          <span className="font-semibold tabular-nums">{val}/100</span>
+                        </div>
+                      ))}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* ATS Compatibility */}
+              <div className="rounded-2xl bg-[var(--fs-surface)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setOpenAccordion(openAccordion === 'ats' ? null : 'ats')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left text-sm font-medium"
+                >
+                  <span>ATS compatibility ({report.atsReport.readabilityScore}/100)</span>
+                  <ChevronDown
+                    className={`size-4 text-[var(--fs-text-secondary)] transition-transform ${
+                      openAccordion === 'ats' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                <AnimatePresence initial={false}>
+                  {openAccordion === 'ats' && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={SPRINGS.snappy}
+                      className="overflow-hidden border-t border-[var(--fs-border)] px-4 py-3 flex flex-col gap-2 text-xs"
+                    >
+                      <p className="text-[var(--fs-text-secondary)]">{report.atsReport.disclaimer}</p>
+                      {report.atsReport.issues.map((iss) => (
+                        <p key={iss} className="text-amber-600 dark:text-amber-400">
+                          • {iss}
+                        </p>
+                      ))}
+                      <pre className="max-h-48 overflow-auto rounded-xl bg-[var(--fs-bg)] p-3 font-mono text-[11px] whitespace-pre-wrap text-[var(--fs-text-secondary)]">
+                        {report.atsReport.plainTextPreview}
+                      </pre>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Job Match (when provided) */}
+              {jobMatch && (
+                <div className="rounded-2xl bg-[var(--fs-surface)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setOpenAccordion(openAccordion === 'job' ? null : 'job')}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left text-sm font-medium"
+                  >
+                    <span>Job description alignment (Estimated {jobMatch.overallMatchPct}%)</span>
+                    <ChevronDown
+                      className={`size-4 text-[var(--fs-text-secondary)] transition-transform ${
+                        openAccordion === 'job' ? 'rotate-180' : ''
                       }`}
                     />
-                  </div>
-                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[var(--fs-text-tertiary)]">
-                    <span>Weight ({pct}%)</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={50}
-                      value={weights[cat.key] ?? 10}
-                      onChange={(e) => setWeights((prev) => ({ ...prev, [cat.key]: Number(e.target.value) }))}
-                      aria-label={`${cat.label} weight`}
-                      className="w-24 accent-[var(--fs-accent)]"
-                    />
-                  </div>
+                  </button>
+                  <AnimatePresence initial={false}>
+                    {openAccordion === 'job' && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={SPRINGS.snappy}
+                        className="overflow-hidden border-t border-[var(--fs-border)] px-4 py-3 flex flex-col gap-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-medium mb-1">Relevant skills found</div>
+                          <p className="text-[var(--fs-text-secondary)]">
+                            {jobMatch.matchedKeywords.map((m) => m.keyword).join(', ') || 'None detected yet'}
+                          </p>
+                        </div>
+                        <div>
+                          <div className="font-medium mb-1">Missing or unverified requirements</div>
+                          <p className="text-[var(--fs-text-secondary)]">
+                            {jobMatch.missingKeywords.join(', ') || 'None missing'}
+                          </p>
+                        </div>
+                        <p className="text-[var(--fs-text-secondary)]">{jobMatch.guidance}</p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Findings List */}
-      <section className="rounded-2xl border border-[var(--fs-border)] bg-[var(--fs-surface)] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="text-sm font-semibold">Actionable Diagnostic Findings ({filteredFindings.length})</h2>
-            <p className="text-xs text-[var(--fs-text-secondary)]">
-              Distinguishes objective formatting/completeness issues from heuristic recommendations.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(['all', 'critical', 'important', 'recommended', 'optional'] as const).map((sev) => (
-              <button
-                key={sev}
-                type="button"
-                onClick={() => setSeverityFilter(sev)}
-                className={`rounded-full border px-3 py-1 text-[11px] font-medium capitalize ${
-                  severityFilter === sev
-                    ? 'border-[var(--fs-accent)] bg-[var(--fs-accent)] text-white'
-                    : 'border-[var(--fs-border)] bg-[var(--fs-canvas)] text-[var(--fs-text-secondary)]'
-                }`}
-              >
-                {sev}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {filteredFindings.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--fs-border)] p-6 text-center text-xs text-[var(--fs-text-secondary)]">
-            No findings in this severity tier.
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {filteredFindings.map((f) => (
-              <div
-                key={f.id}
-                className="rounded-xl border border-[var(--fs-border)] bg-[var(--fs-canvas)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${SEVERITY_COLORS[f.severity]}`}>
-                      {f.severity}
-                    </span>
-                    <span className="rounded-full border border-[var(--fs-border)] px-2 py-0.5 text-[10px] font-medium text-[var(--fs-text-tertiary)] uppercase">
-                      {f.kind} · {f.section}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold mt-1 flex items-center gap-1.5">
-                    <AlertTriangle className="size-3.5 text-amber-500 shrink-0" />
-                    {f.title}
-                  </h3>
-                  <p className="text-xs text-[var(--fs-text-secondary)]">{f.why}</p>
-                  <p className="text-xs text-[var(--fs-text-primary)] mt-1">
-                    <strong>Recommended Fix:</strong> {f.fix}
-                  </p>
-                </div>
-
-                <Link
-                  href="/editor"
-                  className="shrink-0 inline-flex items-center gap-1 rounded-full border border-[var(--fs-border)] bg-[var(--fs-surface)] px-3.5 py-2 text-xs font-medium hover:border-[var(--fs-accent)]"
-                >
-                  Open Editor
-                  <ArrowUpRight className="size-3.5" />
-                </Link>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+              )}
+            </section>
+          </motion.div>
+        )
+      )}
     </div>
   );
 }

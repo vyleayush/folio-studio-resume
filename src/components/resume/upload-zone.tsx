@@ -88,22 +88,25 @@ export function UploadZone({ onUploaded }: { onUploaded?: (id: string) => void }
         className="hidden"
       />
       {busy ? <LoaderCircle className="size-6 animate-spin text-[var(--fs-accent)]" /> : <FileUp className="size-6 text-[var(--fs-accent)]" />}
-      <div>
-        <div className="text-sm font-semibold">Upload existing resume</div>
-        <div className="text-xs text-[var(--fs-text-secondary)] mt-0.5">
-          Supports PDF (PyMuPDF + OCR fallback), DOCX, TXT, PNG/JPG up to 8 MB
+      <div className="rounded-2xl bg-[var(--fs-surface)] p-6 border-2 border-dashed transition-colors text-center flex flex-col items-center gap-3">
+        {busy ? <LoaderCircle className="size-6 animate-spin text-[var(--fs-accent)]" /> : <FileUp className="size-6 text-[var(--fs-accent)]" />}
+        <div>
+          <div className="text-sm font-medium">Drag and drop your resume here</div>
+          <div className="text-xs text-[var(--fs-text-secondary)] mt-1">
+            Supports PDF, DOCX, TXT, PNG, JPG up to 8 MB
+          </div>
         </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => inputRef.current?.click()}
+          className="pressable rounded-full bg-[var(--fs-accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+        >
+          Upload Resume
+        </button>
+        {statusMsg && <p className="text-xs text-[var(--fs-success)]">{statusMsg}</p>}
+        {errorMsg && <p className="text-xs text-[var(--fs-error)]">{errorMsg}</p>}
       </div>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => inputRef.current?.click()}
-        className="pressable rounded-full bg-[var(--fs-accent)] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-      >
-        Choose File
-      </button>
-      {statusMsg && <p className="text-xs text-[var(--fs-success)]">{statusMsg}</p>}
-      {errorMsg && <p className="text-xs text-[var(--fs-error)]">{errorMsg}</p>}
     </div>
   );
 }

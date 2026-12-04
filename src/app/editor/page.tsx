@@ -3,556 +3,971 @@
 import {
   ArrowDown,
   ArrowUp,
-  BookmarkCheck,
+  ChevronDown,
   Download,
   Eye,
   EyeOff,
-  Maximize2,
-  Minimize2,
+  LayoutTemplate,
   Plus,
   Redo2,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { AppearancePopover } from '@/components/resume/appearance-popover';
+import { ContextualImprovePanel, type ImproveTarget } from '@/components/resume/contextual-improve-panel';
+import { ExportPopover } from '@/components/resume/export-popover';
 import { PaperPreview } from '@/components/resume/paper-preview';
-import { analyzeResumeTS } from '@/lib/resume/engines';
-import { downloadDocxClient, downloadPdfClient, downloadTextFormat } from '@/lib/resume/exporters';
-import { RESUME_TEMPLATES } from '@/lib/resume/templates';
+import { TemplateGalleryOverlay } from '@/components/resume/template-gallery-overlay';
+import { SPRINGS } from '@/lib/motion';
+import { getTemplateSpec } from '@/lib/resume/templates';
 import { useResumeStore } from '@/store/resume-store';
-import type { CareerStage } from '@/types/resume';
 
-export default function EditorPage() {
+type SectionId =
+  | 'personal'
+  | 'summary'
+  | 'experience'
+  | 'education'
+  | 'skills'
+  | 'projects'
+  | 'certifications'
+  | 'achievements'
+  | 'languages'
+  | 'publications'
+  | 'volunteer';
+
+const CORE_SECTIONS: SectionId[] = ['personal', 'summary', 'experience', 'education', 'skills', 'projects'];
+const OPTIONAL_SECTIONS: { id: SectionId; label: string }[] = [
+  { id: 'certifications', label: 'Certifications' },
+  { id: 'achievements', label: 'Achievements' },
+  { id: 'languages', label: 'Languages' },
+  { id: 'publications', label: 'Publications' },
+  { id: 'volunteer', label: 'Volunteer' },
+];
+
+const SECTION_LABELS: Record<SectionId, string> = {
+  personal: 'Personal details',
+  summary: 'Summary',
+  experience: 'Experience',
+  education: 'Education',
+  skills: 'Skills',
+  projects: 'Projects',
+  certifications: 'Certifications',
+  achievements: 'Achievements',
+  languages: 'Languages',
+  publications: 'Publications',
+  volunteer: 'Volunteer',
+};
+
+function EditorWorkspace() {
+  const searchParams = useSearchParams();
+  const requestedSection = searchParams.get('section') as SectionId | null;
+
+  const reduce = useReducedMotion();
   const resumes = useResumeStore((s) => s.resumes);
   const activeResumeId = useResumeStore((s) => s.activeResumeId);
-  const updateActiveResume = useResumeStore((s) => s.updateActiveResume);
-  const undoActiveResume = useResumeStore((s) => s.undoActiveResume);
-  const redoActiveResume = useResumeStore((s) => s.redoActiveResume);
   const undoStack = useResumeStore((s) => s.undoStack);
   const redoStack = useResumeStore((s) => s.redoStack);
   const autosaveLabel = useResumeStore((s) => s.autosaveLabel);
-  const saveVersionSnapshot = useResumeStore((s) => s.saveVersionSnapshot);
-  const pushActivity = useResumeStore((s) => s.pushActivity);
-  const dismissActivity = useResumeStore((s) => s.dismissActivity);
 
-  const resume = resumes.find((r) => r.id === activeResumeId) ?? resumes[0];
-  const [activeSection, setActiveSection] = useState<string>('personal');
+  const updateActiveResume = useResumeStore((s) => s.updateActiveResume);
+  const undoActiveResume = useResumeStore((s) => s.undoActiveResume);
+  const redoActiveResume = useResumeStore((s) => s.redoActiveResume);
+  const saveVersionSnapshot = useResumeStore((s) => s.saveVersionSnapshot);
+
+  const resume = useMemo(() => resumes.find((r) => r.id === activeResumeId) ?? resumes[0], [resumes, activeResumeId]);
+
+  const [expandedSection, setExpandedSection] = useState<SectionId>(requestedSection || 'personal');
+  const [mobileTab, setMobileTab] = useState<'edit' | 'preview'>('edit');
   const [zoom, setZoom] = useState(0.9);
-  const [distractionFree, setDistractionFree] = useState(false);
-  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [addSectionOpen, setAddSectionOpen] = useState(false);
+  const [improveTarget, setImproveTarget] = useState<ImproveTarget | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const toolbarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
+        setAppearanceOpen(false);
+        setExportOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, []);
 
   if (!resume) return null;
 
-  const analysis = analyzeResumeTS(resume);
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2200);
+  };
 
-  const moveSection = (sec: string, dir: -1 | 1) => {
+  const activeExtraSections = OPTIONAL_SECTIONS.filter((opt) => {
+    const arr = resume[opt.id as keyof typeof resume];
+    const inOrder = resume.sectionOrder.includes(opt.id);
+    return (Array.isArray(arr) && arr.length > 0) || inOrder;
+  }).map((o) => o.id);
+
+  const visibleSectionList: SectionId[] = [
+    'personal',
+    ...((resume.sectionOrder.filter((s) => s !== 'personal') as SectionId[]) || []),
+  ];
+
+  // Ensure core sections appear even if omitted from legacy sectionOrder
+  CORE_SECTIONS.forEach((sec) => {
+    if (!visibleSectionList.includes(sec)) visibleSectionList.push(sec);
+  });
+  activeExtraSections.forEach((sec) => {
+    if (!visibleSectionList.includes(sec)) visibleSectionList.push(sec);
+  });
+
+  const moveSection = (sec: SectionId, dir: -1 | 1) => {
+    if (sec === 'personal') return;
     updateActiveResume((cur) => {
-      const idx = cur.sectionOrder.indexOf(sec);
-      const nextIdx = idx + dir;
-      if (idx === -1 || nextIdx < 0 || nextIdx >= cur.sectionOrder.length) return cur;
-      const order = [...cur.sectionOrder];
-      const [item] = order.splice(idx, 1);
-      order.splice(nextIdx, 0, item);
-      return { ...cur, sectionOrder: order };
+      const order = cur.sectionOrder.filter((x) => x !== 'personal');
+      const idx = order.indexOf(sec);
+      const next = idx + dir;
+      if (idx < 0 || next < 0 || next >= order.length) return cur;
+      const copy = [...order];
+      [copy[idx], copy[next]] = [copy[next], copy[idx]];
+      return { ...cur, sectionOrder: copy };
     });
   };
 
-  const toggleHideSection = (sec: string) => {
+  const toggleHideSection = (sec: SectionId) => {
+    if (sec === 'personal') return;
     updateActiveResume((cur) => {
       const hidden = cur.hiddenSections.includes(sec)
-        ? cur.hiddenSections.filter((s) => s !== sec)
+        ? cur.hiddenSections.filter((x) => x !== sec)
         : [...cur.hiddenSections, sec];
       return { ...cur, hiddenSections: hidden };
     });
   };
 
-  const handleExportPdf = async () => {
-    const id = `pdf-${Date.now()}`;
-    pushActivity({ id, title: 'Generating Vector PDF...', status: 'loading' });
-    const engine = await downloadPdfClient(resume);
-    setExportMsg(`Exported selectable-text PDF (${engine}).`);
-    dismissActivity(id);
-  };
-
-  const handleExportDocx = async () => {
-    const id = `docx-${Date.now()}`;
-    pushActivity({ id, title: 'Generating Editable DOCX...', status: 'loading' });
-    await downloadDocxClient(resume);
-    setExportMsg('Exported editable .docx document.');
-    dismissActivity(id);
-  };
+  const availableOptionalToAdd = OPTIONAL_SECTIONS.filter((o) => !visibleSectionList.includes(o.id));
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Apple Pages Top Floating Toolbar */}
-      <div className="no-print glass-frosted rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="max-w-6xl mx-auto flex flex-col gap-5">
+      {/* Floating Liquid Glass Toolbar (5 Controls Only) */}
+      <div
+        ref={toolbarRef}
+        className="no-print relative glass-frosted rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2"
+      >
         <div className="flex items-center gap-2 min-w-0">
           <input
             type="text"
-            aria-label="Resume document title"
+            aria-label="Resume title"
             value={resume.title}
             onChange={(e) => updateActiveResume((cur) => ({ ...cur, title: e.target.value }), false)}
-            className="font-semibold bg-transparent border-b border-transparent focus:border-[var(--fs-accent)] outline-none px-1 py-0.5 w-44 sm:w-56"
+            className="bg-transparent text-sm font-medium outline-none border-b border-transparent focus:border-[var(--fs-accent)] px-1 py-0.5 w-40 sm:w-56 truncate"
           />
-          <span className="hidden sm:inline text-[11px] text-[var(--fs-text-muted)]">{autosaveLabel}</span>
+          <span className="hidden sm:inline text-[11px] text-[var(--fs-text-secondary)]">{autosaveLabel}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" onClick={undoActiveResume} disabled={!undoStack.length} aria-label="Undo" className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={undoActiveResume}
+            disabled={!undoStack.length}
+            aria-label="Undo"
+            className="pressable inline-flex size-8 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30"
+          >
             <Undo2 className="size-4" />
           </button>
-          <button type="button" onClick={redoActiveResume} disabled={!redoStack.length} aria-label="Redo" className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30">
+          <button
+            type="button"
+            onClick={redoActiveResume}
+            disabled={!redoStack.length}
+            aria-label="Redo"
+            className="pressable inline-flex size-8 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30"
+          >
             <Redo2 className="size-4" />
-          </button>
-
-          <button type="button" onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))} aria-label="Zoom out" className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10">
-            <ZoomOut className="size-4" />
-          </button>
-          <span className="tabular-nums text-[11px] w-10 text-center">{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))} aria-label="Zoom in" className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10">
-            <ZoomIn className="size-4" />
           </button>
 
           <button
             type="button"
             onClick={() => {
-              saveVersionSnapshot(`Manual Save (${analysis.overallScore}/100)`);
-              setExportMsg('Saved version snapshot.');
+              setAppearanceOpen(false);
+              setExportOpen(false);
+              setTemplatesOpen(true);
             }}
-            className="pressable inline-flex items-center gap-1 rounded-full glass-clear px-3 py-1.5 font-medium"
+            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-1.5 text-xs font-medium"
           >
-            <BookmarkCheck className="size-3.5" />
-            Save Version
-          </button>
-
-          <button type="button" onClick={() => void handleExportPdf()} className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--fs-accent)] px-3 py-1.5 font-semibold text-white">
-            <Download className="size-3.5" />
-            PDF
-          </button>
-          <button type="button" onClick={() => void handleExportDocx()} className="pressable inline-flex items-center gap-1 rounded-full glass-clear px-3 py-1.5 font-semibold">
-            DOCX
-          </button>
-          <button type="button" onClick={() => downloadTextFormat(resume, 'md')} className="hidden sm:inline-flex rounded-full glass-clear px-2.5 py-1.5 font-medium">
-            MD
+            <LayoutTemplate className="size-3.5" />
+            <span className="hidden sm:inline">Templates</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setDistractionFree((d) => !d)}
-            aria-label="Toggle distraction free preview"
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+            onClick={() => {
+              setExportOpen(false);
+              setAppearanceOpen((v) => !v);
+            }}
+            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-1.5 text-xs font-medium"
           >
-            {distractionFree ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            <SlidersHorizontal className="size-3.5" />
+            <span className="hidden sm:inline">Appearance</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAppearanceOpen(false);
+              setExportOpen((v) => !v);
+            }}
+            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--fs-accent)] px-3.5 py-1.5 text-xs font-medium text-white"
+          >
+            <Download className="size-3.5" />
+            <span>Export</span>
           </button>
         </div>
+
+        <AppearancePopover
+          open={appearanceOpen}
+          resume={resume}
+          onClose={() => setAppearanceOpen(false)}
+          onUpdateStyle={(patch) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, ...patch } }))}
+          onSaveVersion={() => {
+            saveVersionSnapshot(`Saved ${new Date().toLocaleTimeString()}`, 'manual');
+            flashNotice('Saved version snapshot');
+          }}
+        />
+
+        <ExportPopover
+          open={exportOpen}
+          resume={resume}
+          onClose={() => setExportOpen(false)}
+          onExported={flashNotice}
+        />
       </div>
 
-      {exportMsg && <div className="no-print text-xs text-[var(--fs-success)] px-1">{exportMsg}</div>}
+      {notice && <div className="no-print text-xs text-[var(--fs-success)] px-1">{notice}</div>}
 
-      {/* Three-Panel Workspace: Left Structure & Form | Centre Live Paper Canvas | Right Style & Rubric */}
-      <div className={distractionFree ? 'grid grid-cols-1' : 'grid grid-cols-1 xl:grid-cols-[360px_1fr_290px] gap-4 items-start'}>
-        {/* LEFT PANEL: Structured Section Outline + Inline Field Editor */}
-        {!distractionFree && (
-          <section className="no-print glass-frosted rounded-2xl p-3.5 flex flex-col gap-3 max-h-[82dvh] overflow-y-auto text-xs">
-            <div className="flex flex-wrap gap-1">
-              <button
-                type="button"
-                onClick={() => setActiveSection('personal')}
-                className={`px-2.5 py-1 rounded-lg font-semibold ${activeSection === 'personal' ? 'bg-[var(--fs-accent)] text-white' : 'bg-black/5 dark:bg-white/10'}`}
-              >
-                Header
-              </button>
-              {resume.sectionOrder.map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => setActiveSection(sec)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold capitalize ${activeSection === sec ? 'bg-[var(--fs-accent)] text-white' : 'bg-black/5 dark:bg-white/10'}`}
-                >
-                  {sec}
-                </button>
-              ))}
-            </div>
+      {/* Mobile Edit / Preview Segmented Control */}
+      <div className="no-print lg:hidden grid grid-cols-2 rounded-2xl bg-[var(--fs-surface)] p-1">
+        {(['edit', 'preview'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setMobileTab(tab)}
+            className={`relative py-2 rounded-xl text-xs font-medium capitalize ${
+              mobileTab === tab ? 'text-[var(--fs-text)]' : 'text-[var(--fs-text-secondary)]'
+            }`}
+          >
+            {mobileTab === tab && (
+              <motion.span
+                layoutId={reduce ? undefined : 'mobile-editor-seg'}
+                transition={SPRINGS.navIndicator}
+                className="absolute inset-0 rounded-xl bg-[var(--fs-bg)] shadow-xs"
+              />
+            )}
+            <span className="relative z-10">{tab === 'edit' ? 'Edit' : 'Preview'}</span>
+          </button>
+        ))}
+      </div>
 
-            {activeSection === 'personal' && (
-              <div className="flex flex-col gap-2">
-                {(['fullName', 'headline', 'email', 'phone', 'location', 'linkedin', 'github', 'portfolio'] as const).map((field) => (
-                  <label key={field} className="flex flex-col gap-0.5">
-                    <span className="text-[11px] capitalize text-[var(--fs-text-muted)]">{field}</span>
-                    <input
-                      type="text"
-                      value={resume.personal[field]}
-                      onChange={(e) =>
-                        updateActiveResume((cur) => ({
-                          ...cur,
-                          personal: { ...cur.personal, [field]: e.target.value },
-                        }), false)
-                      }
-                      className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-1.5 text-xs outline-none"
+      {/* Focused Two-Panel Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-6 items-start">
+        {/* LEFT PANEL — Collapsible Section Accordion */}
+        <section className={`no-print flex flex-col gap-2 ${mobileTab === 'preview' ? 'hidden lg:flex' : 'flex'}`}>
+          {visibleSectionList.map((secId) => {
+            const isOpen = expandedSection === secId;
+            const isHidden = resume.hiddenSections.includes(secId);
+
+            return (
+              <div key={secId} className="rounded-2xl bg-[var(--fs-surface)] overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedSection(isOpen ? 'personal' : secId)}
+                    className="flex-1 flex items-center justify-between text-left"
+                  >
+                    <span className={`text-sm font-medium ${isHidden ? 'opacity-45 line-through' : ''}`}>
+                      {SECTION_LABELS[secId]}
+                    </span>
+                    <ChevronDown
+                      className={`size-4 text-[var(--fs-text-secondary)] transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
                     />
-                  </label>
-                ))}
-              </div>
-            )}
+                  </button>
 
-            {activeSection === 'summary' && (
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--fs-text-muted)]">Professional Summary</span>
-                <textarea
-                  rows={5}
-                  value={resume.summary}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, summary: e.target.value }), false)}
-                  className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-2 text-xs outline-none resize-y"
-                />
-              </label>
-            )}
-
-            {activeSection === 'experience' && (
-              <div className="flex flex-col gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveResume((cur) => ({
-                      ...cur,
-                      experience: [
-                        ...cur.experience,
-                        { id: `exp-${Date.now()}`, role: 'Role', company: 'Company', location: '', startDate: '2025', endDate: 'Present', current: true, bullets: ['Describe verified action and observed outcome.'] },
-                      ],
-                    }))
-                  }
-                  className="inline-flex items-center gap-1 font-semibold text-[var(--fs-accent)]"
-                >
-                  <Plus className="size-3.5" />
-                  Add Experience Entry
-                </button>
-                {resume.experience.map((exp, idx) => (
-                  <div key={exp.id} className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] p-2.5 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <input
-                        type="text"
-                        value={exp.role}
-                        onChange={(e) =>
-                          updateActiveResume((cur) => ({
-                            ...cur,
-                            experience: cur.experience.map((x, i) => (i === idx ? { ...x, role: e.target.value } : x)),
-                          }), false)
-                        }
-                        placeholder="Role title"
-                        className="font-semibold bg-transparent outline-none flex-1"
-                      />
+                  {secId !== 'personal' && isOpen && (
+                    <div className="flex items-center gap-0.5 ml-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          updateActiveResume((cur) => ({
-                            ...cur,
-                            experience: cur.experience.filter((_, i) => i !== idx),
-                          }))
-                        }
-                        aria-label="Delete experience"
-                        className="text-[var(--fs-error)]"
+                        aria-label={`Move ${SECTION_LABELS[secId]} up`}
+                        onClick={() => moveSection(secId, -1)}
+                        className="p-1 rounded-lg text-[var(--fs-text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
                       >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <input
-                        type="text"
-                        value={exp.company}
-                        onChange={(e) =>
-                          updateActiveResume((cur) => ({
-                            ...cur,
-                            experience: cur.experience.map((x, i) => (i === idx ? { ...x, company: e.target.value } : x)),
-                          }), false)
-                        }
-                        placeholder="Company"
-                        className="rounded-lg bg-black/5 dark:bg-white/10 px-2 py-1"
-                      />
-                      <input
-                        type="text"
-                        value={exp.startDate}
-                        onChange={(e) =>
-                          updateActiveResume((cur) => ({
-                            ...cur,
-                            experience: cur.experience.map((x, i) => (i === idx ? { ...x, startDate: e.target.value } : x)),
-                          }), false)
-                        }
-                        placeholder="Start Date"
-                        className="rounded-lg bg-black/5 dark:bg-white/10 px-2 py-1"
-                      />
-                    </div>
-                    <textarea
-                      rows={3}
-                      value={exp.bullets.join('\n')}
-                      onChange={(e) =>
-                        updateActiveResume((cur) => ({
-                          ...cur,
-                          experience: cur.experience.map((x, i) =>
-                            i === idx ? { ...x, bullets: e.target.value.split('\n') } : x,
-                          ),
-                        }), false)
-                      }
-                      placeholder="One bullet per line..."
-                      className="rounded-lg bg-black/5 dark:bg-white/10 p-2 outline-none"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {activeSection === 'projects' && (
-              <div className="flex flex-col gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveResume((cur) => ({
-                      ...cur,
-                      projects: [...cur.projects, { id: `prj-${Date.now()}`, name: 'New Project', role: '', techStack: 'TypeScript', link: '', bullets: ['Explain what you built and tested.'] }],
-                    }))
-                  }
-                  className="inline-flex items-center gap-1 font-semibold text-[var(--fs-accent)]"
-                >
-                  <Plus className="size-3.5" />
-                  Add Project
-                </button>
-                {resume.projects.map((p, idx) => (
-                  <div key={p.id} className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] p-2.5 flex flex-col gap-2">
-                    <input
-                      type="text"
-                      value={p.name}
-                      onChange={(e) =>
-                        updateActiveResume((cur) => ({
-                          ...cur,
-                          projects: cur.projects.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
-                        }), false)
-                      }
-                      className="font-semibold bg-transparent outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={p.techStack}
-                      onChange={(e) =>
-                        updateActiveResume((cur) => ({
-                          ...cur,
-                          projects: cur.projects.map((x, i) => (i === idx ? { ...x, techStack: e.target.value } : x)),
-                        }), false)
-                      }
-                      placeholder="Tech stack"
-                      className="rounded-lg bg-black/5 dark:bg-white/10 px-2 py-1"
-                    />
-                    <textarea
-                      rows={3}
-                      value={p.bullets.join('\n')}
-                      onChange={(e) =>
-                        updateActiveResume((cur) => ({
-                          ...cur,
-                          projects: cur.projects.map((x, i) => (i === idx ? { ...x, bullets: e.target.value.split('\n') } : x)),
-                        }), false)
-                      }
-                      className="rounded-lg bg-black/5 dark:bg-white/10 p-2 outline-none"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {activeSection === 'education' && (
-              <div className="flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveResume((cur) => ({
-                      ...cur,
-                      education: [...cur.education, { id: `edu-${Date.now()}`, degree: 'Degree', institution: 'Institution', location: '', graduationDate: '2026', score: '', coursework: '' }],
-                    }))
-                  }
-                  className="inline-flex items-center gap-1 font-semibold text-[var(--fs-accent)]"
-                >
-                  <Plus className="size-3.5" />
-                  Add Education
-                </button>
-                {resume.education.map((ed, idx) => (
-                  <div key={ed.id} className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] p-2.5 flex flex-col gap-1.5">
-                    <input type="text" value={ed.degree} onChange={(e) => updateActiveResume((cur) => ({ ...cur, education: cur.education.map((x, i) => (i === idx ? { ...x, degree: e.target.value } : x)) }), false)} className="font-semibold bg-transparent outline-none" />
-                    <input type="text" value={ed.institution} onChange={(e) => updateActiveResume((cur) => ({ ...cur, education: cur.education.map((x, i) => (i === idx ? { ...x, institution: e.target.value } : x)) }), false)} className="rounded-lg bg-black/5 dark:bg-white/10 px-2 py-1" />
-                    <input type="text" value={ed.graduationDate} onChange={(e) => updateActiveResume((cur) => ({ ...cur, education: cur.education.map((x, i) => (i === idx ? { ...x, graduationDate: e.target.value } : x)) }), false)} className="rounded-lg bg-black/5 dark:bg-white/10 px-2 py-1" />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {activeSection === 'skills' && (
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-[var(--fs-text-muted)]">Technical Skills (comma-separated)</span>
-                <textarea
-                  rows={4}
-                  value={resume.technicalSkills.join(', ')}
-                  onChange={(e) =>
-                    updateActiveResume((cur) => ({
-                      ...cur,
-                      technicalSkills: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
-                    }), false)
-                  }
-                  className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-2 outline-none"
-                />
-              </label>
-            )}
-
-            {(activeSection === 'certifications' || activeSection === 'achievements') && (
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] capitalize text-[var(--fs-text-muted)]">{activeSection} (one per line)</span>
-                <textarea
-                  rows={5}
-                  value={resume[activeSection].join('\n')}
-                  onChange={(e) =>
-                    updateActiveResume((cur) => ({
-                      ...cur,
-                      [activeSection]: e.target.value.split('\n').filter((x) => x.trim().length > 0),
-                    }), false)
-                  }
-                  className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-3 py-2 outline-none"
-                />
-              </label>
-            )}
-
-            {/* Section Reorder & Visibility */}
-            <div className="pt-3 border-t border-[var(--fs-border)] flex flex-col gap-1">
-              <div className="text-[11px] font-semibold text-[var(--fs-text-muted)] mb-1">Section Order & Visibility</div>
-              {resume.sectionOrder.map((sec, idx) => {
-                const isHidden = resume.hiddenSections.includes(sec);
-                return (
-                  <div key={sec} className="flex items-center justify-between py-1">
-                    <span className={`capitalize ${isHidden ? 'line-through opacity-50' : ''}`}>{sec}</span>
-                    <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => moveSection(sec, -1)} disabled={idx === 0} aria-label={`Move ${sec} up`} className="p-1 disabled:opacity-30">
                         <ArrowUp className="size-3.5" />
                       </button>
-                      <button type="button" onClick={() => moveSection(sec, 1)} disabled={idx === resume.sectionOrder.length - 1} aria-label={`Move ${sec} down`} className="p-1 disabled:opacity-30">
+                      <button
+                        type="button"
+                        aria-label={`Move ${SECTION_LABELS[secId]} down`}
+                        onClick={() => moveSection(secId, 1)}
+                        className="p-1 rounded-lg text-[var(--fs-text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
+                      >
                         <ArrowDown className="size-3.5" />
                       </button>
-                      <button type="button" onClick={() => toggleHideSection(sec)} aria-label={`Toggle ${sec} visibility`} className="p-1">
+                      <button
+                        type="button"
+                        aria-label={isHidden ? `Show ${SECTION_LABELS[secId]}` : `Hide ${SECTION_LABELS[secId]}`}
+                        onClick={() => toggleHideSection(secId)}
+                        className="p-1 rounded-lg text-[var(--fs-text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
+                      >
                         {isHidden ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                       </button>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* CENTRE PANEL: Clean Printable Document Paper Canvas */}
-        <div className="min-w-0">
-          <PaperPreview resume={resume} highlightedSection={activeSection} zoom={zoom} />
-        </div>
-
-        {/* RIGHT PANEL: Styling Controls + Live Rubric Score */}
-        {!distractionFree && (
-          <aside className="no-print glass-frosted rounded-2xl p-4 flex flex-col gap-4 text-xs">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">Live Rubric Score</span>
-                <span className="tabular-nums text-base font-semibold text-[var(--fs-accent)]">{analysis.overallScore}/100</span>
-              </div>
-              <p className="text-[11px] text-[var(--fs-text-muted)] mt-0.5">
-                {analysis.findings.length} issue(s) detected
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2.5 pt-2 border-t border-[var(--fs-border)]">
-              <label className="flex flex-col gap-1">
-                <span className="text-[var(--fs-text-muted)]">Template Layout</span>
-                <select
-                  value={resume.templateId}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, templateId: e.target.value }))}
-                  className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-2.5 py-1.5"
-                >
-                  {RESUME_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="text-[var(--fs-text-muted)]">Career Stage (Fair Rubric)</span>
-                <select
-                  value={resume.careerStage}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, careerStage: e.target.value as CareerStage }))}
-                  className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-2.5 py-1.5"
-                >
-                  <option value="student">Student</option>
-                  <option value="fresher">Fresher / Intern</option>
-                  <option value="mid">Mid-Level</option>
-                  <option value="senior">Senior / Lead</option>
-                  <option value="executive">Executive</option>
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span className="text-[var(--fs-text-muted)]">Font Family & Page Size</span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <select
-                    value={resume.style.fontFamily}
-                    onChange={(e) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, fontFamily: e.target.value as 'system-sans' | 'serif' | 'mono' } }))}
-                    className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-2 py-1.5"
-                  >
-                    <option value="system-sans">Sans (System)</option>
-                    <option value="serif">Serif (Georgia)</option>
-                    <option value="mono">Monospace</option>
-                  </select>
-                  <select
-                    value={resume.style.pageSize}
-                    onChange={(e) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, pageSize: e.target.value as 'A4' | 'LETTER' } }))}
-                    className="rounded-xl bg-[var(--fs-surface)] border border-[var(--fs-border)] px-2 py-1.5"
-                  >
-                    <option value="A4">A4</option>
-                    <option value="LETTER">US Letter</option>
-                  </select>
+                  )}
                 </div>
-              </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="flex justify-between text-[var(--fs-text-muted)]">
-                  <span>Body Size</span>
-                  <span className="tabular-nums">{resume.style.fontSizePt} pt</span>
-                </span>
-                <input
-                  type="range"
-                  min={8.5}
-                  max={12}
-                  step={0.5}
-                  value={resume.style.fontSizePt}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, fontSizePt: Number(e.target.value) } }), false)}
-                />
-              </label>
+                <AnimatePresence initial={false}>
+                  {isOpen && (
+                    <motion.div
+                      initial={reduce ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                      animate={reduce ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
+                      exit={reduce ? { opacity: 0 } : { height: 0, opacity: 0 }}
+                      transition={SPRINGS.snappy}
+                      className="overflow-hidden"
+                    >
+                      <div className="px-4 pb-4 pt-1 border-t border-[var(--fs-border)] flex flex-col gap-3">
+                        {secId === 'personal' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                            {(
+                              [
+                                ['fullName', 'Full name', 'Aarav Sharma'],
+                                ['headline', 'Headline', 'Software Engineer'],
+                                ['email', 'Email', 'name@example.com'],
+                                ['phone', 'Phone', '+91 98765 43210'],
+                                ['location', 'Location', 'Bengaluru, India'],
+                                ['linkedin', 'LinkedIn', 'linkedin.com/in/username'],
+                                ['github', 'GitHub', 'github.com/username'],
+                                ['portfolio', 'Website', 'domain.com'],
+                              ] as const
+                            ).map(([field, label, placeholder]) => (
+                              <label key={field} className="flex flex-col gap-1 text-xs text-[var(--fs-text-secondary)]">
+                                {label}
+                                <input
+                                  value={resume.personal[field]}
+                                  onChange={(e) =>
+                                    updateActiveResume(
+                                      (cur) => ({ ...cur, personal: { ...cur.personal, [field]: e.target.value } }),
+                                      false,
+                                    )
+                                  }
+                                  placeholder={placeholder}
+                                  className="rounded-xl border border-[var(--fs-border)] bg-[var(--fs-bg)] px-3 py-2 text-xs text-[var(--fs-text)] outline-none focus:border-[var(--fs-accent)]"
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        )}
 
-              <label className="flex flex-col gap-1">
-                <span className="flex justify-between text-[var(--fs-text-muted)]">
-                  <span>Page Margins</span>
-                  <span className="tabular-nums">{resume.style.marginMm} mm</span>
-                </span>
-                <input
-                  type="range"
-                  min={10}
-                  max={24}
-                  step={1}
-                  value={resume.style.marginMm}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, marginMm: Number(e.target.value) } }), false)}
-                />
-              </label>
+                        {secId === 'summary' && (
+                          <div className="flex flex-col gap-2 pt-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs text-[var(--fs-text-secondary)]">Overview paragraph</span>
+                              {resume.summary.trim().length > 10 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setImproveTarget({
+                                      label: 'Summary',
+                                      original: resume.summary,
+                                      targetRole: resume.targetRole,
+                                      onAccept: (next) => updateActiveResume((cur) => ({ ...cur, summary: next })),
+                                    })
+                                  }
+                                  className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--fs-accent)]/10 px-2.5 py-1 text-[11px] font-medium text-[var(--fs-accent)]"
+                                >
+                                  <Sparkles className="size-3" />
+                                  Improve
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={4}
+                              value={resume.summary}
+                              onChange={(e) => updateActiveResume((cur) => ({ ...cur, summary: e.target.value }), false)}
+                              placeholder="Summarize your core background, domain, and strengths..."
+                              className="w-full rounded-xl border border-[var(--fs-border)] bg-[var(--fs-bg)] p-3 text-xs leading-relaxed text-[var(--fs-text)] outline-none focus:border-[var(--fs-accent)]"
+                            />
+                          </div>
+                        )}
 
-              <label className="flex items-center justify-between">
-                <span className="text-[var(--fs-text-muted)]">Accent Color</span>
-                <input
-                  type="color"
-                  value={resume.style.accentColor}
-                  onChange={(e) => updateActiveResume((cur) => ({ ...cur, style: { ...cur.style, accentColor: e.target.value } }), false)}
-                  className="size-7 rounded cursor-pointer bg-transparent"
-                />
-              </label>
+                        {secId === 'experience' && (
+                          <div className="flex flex-col gap-3 pt-2">
+                            {resume.experience.map((exp, idx) => (
+                              <div key={exp.id} className="rounded-xl bg-[var(--fs-bg)] p-3 flex flex-col gap-2.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-medium">{exp.role || `Role ${idx + 1}`}</span>
+                                  <button
+                                    type="button"
+                                    aria-label="Remove role"
+                                    onClick={() =>
+                                      updateActiveResume((cur) => ({
+                                        ...cur,
+                                        experience: cur.experience.filter((item) => item.id !== exp.id),
+                                      }))
+                                    }
+                                    className="text-[var(--fs-text-secondary)] hover:text-[var(--fs-error)]"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <input
+                                    value={exp.role}
+                                    placeholder="Role title"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          experience: cur.experience.map((it) =>
+                                            it.id === exp.id ? { ...it, role: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                  <input
+                                    value={exp.company}
+                                    placeholder="Company"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          experience: cur.experience.map((it) =>
+                                            it.id === exp.id ? { ...it, company: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                  <input
+                                    value={exp.startDate}
+                                    placeholder="Start date"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          experience: cur.experience.map((it) =>
+                                            it.id === exp.id ? { ...it, startDate: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                  <input
+                                    value={exp.endDate}
+                                    placeholder="End date"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          experience: cur.experience.map((it) =>
+                                            it.id === exp.id ? { ...it, endDate: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                </div>
+
+                                <div className="flex items-center justify-between pt-1">
+                                  <span className="text-[11px] text-[var(--fs-text-secondary)]">
+                                    Highlights (one per line)
+                                  </span>
+                                  {exp.bullets.join(' ').trim().length > 10 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setImproveTarget({
+                                          label: `${exp.role || 'Experience'} bullet`,
+                                          original: exp.bullets[0] || exp.bullets.join('\n'),
+                                          targetRole: resume.targetRole,
+                                          onAccept: (next) =>
+                                            updateActiveResume((cur) => ({
+                                              ...cur,
+                                              experience: cur.experience.map((it) =>
+                                                it.id === exp.id
+                                                  ? { ...it, bullets: [next, ...it.bullets.slice(1)] }
+                                                  : it,
+                                              ),
+                                            })),
+                                        })
+                                      }
+                                      className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--fs-accent)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--fs-accent)]"
+                                    >
+                                      <Sparkles className="size-3" />
+                                      Improve
+                                    </button>
+                                  )}
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  value={exp.bullets.join('\n')}
+                                  onChange={(e) =>
+                                    updateActiveResume(
+                                      (cur) => ({
+                                        ...cur,
+                                        experience: cur.experience.map((it) =>
+                                          it.id === exp.id ? { ...it, bullets: e.target.value.split('\n') } : it,
+                                        ),
+                                      }),
+                                      false,
+                                    )
+                                  }
+                                  placeholder="Describe what you built and shipped..."
+                                  className="w-full rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] p-2.5 text-xs leading-relaxed outline-none focus:border-[var(--fs-accent)]"
+                                />
+                              </div>
+                            ))}
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveResume((cur) => ({
+                                  ...cur,
+                                  experience: [
+                                    ...cur.experience,
+                                    {
+                                      id: `exp-${Date.now()}`,
+                                      role: '',
+                                      company: '',
+                                      location: '',
+                                      startDate: '',
+                                      endDate: 'Present',
+                                      current: true,
+                                      bullets: [''],
+                                    },
+                                  ],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fs-accent)] py-1"
+                            >
+                              <Plus className="size-3.5" />
+                              Add role
+                            </button>
+                          </div>
+                        )}
+
+                        {secId === 'education' && (
+                          <div className="flex flex-col gap-3 pt-2">
+                            {resume.education.map((edu, idx) => (
+                              <div key={edu.id} className="rounded-xl bg-[var(--fs-bg)] p-3 flex flex-col gap-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-medium">{edu.degree || `Education ${idx + 1}`}</span>
+                                  <button
+                                    type="button"
+                                    aria-label="Remove education"
+                                    onClick={() =>
+                                      updateActiveResume((cur) => ({
+                                        ...cur,
+                                        education: cur.education.filter((item) => item.id !== edu.id),
+                                      }))
+                                    }
+                                    className="text-[var(--fs-text-secondary)] hover:text-[var(--fs-error)]"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </button>
+                                </div>
+                                <input
+                                  value={edu.degree}
+                                  placeholder="Degree / Program"
+                                  onChange={(e) =>
+                                    updateActiveResume(
+                                      (cur) => ({
+                                        ...cur,
+                                        education: cur.education.map((it) =>
+                                          it.id === edu.id ? { ...it, degree: e.target.value } : it,
+                                        ),
+                                      }),
+                                      false,
+                                    )
+                                  }
+                                  className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                />
+                                <input
+                                  value={edu.institution}
+                                  placeholder="School or University"
+                                  onChange={(e) =>
+                                    updateActiveResume(
+                                      (cur) => ({
+                                        ...cur,
+                                        education: cur.education.map((it) =>
+                                          it.id === edu.id ? { ...it, institution: e.target.value } : it,
+                                        ),
+                                      }),
+                                      false,
+                                    )
+                                  }
+                                  className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                />
+                                <div className="grid grid-cols-2 gap-2">
+                                  <input
+                                    value={edu.graduationDate}
+                                    placeholder="Graduation year"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          education: cur.education.map((it) =>
+                                            it.id === edu.id ? { ...it, graduationDate: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                  <input
+                                    value={edu.score}
+                                    placeholder="GPA (optional)"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          education: cur.education.map((it) =>
+                                            it.id === edu.id ? { ...it, score: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveResume((cur) => ({
+                                  ...cur,
+                                  education: [
+                                    ...cur.education,
+                                    {
+                                      id: `edu-${Date.now()}`,
+                                      degree: '',
+                                      institution: '',
+                                      location: '',
+                                      graduationDate: '',
+                                      score: '',
+                                      coursework: '',
+                                    },
+                                  ],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fs-accent)] py-1"
+                            >
+                              <Plus className="size-3.5" />
+                              Add education
+                            </button>
+                          </div>
+                        )}
+
+                        {secId === 'skills' && (
+                          <div className="flex flex-col gap-3 pt-2">
+                            <label className="flex flex-col gap-1 text-xs text-[var(--fs-text-secondary)]">
+                              Technical & core skills (comma separated)
+                              <textarea
+                                rows={3}
+                                value={resume.technicalSkills.join(', ')}
+                                onChange={(e) =>
+                                  updateActiveResume(
+                                    (cur) => ({
+                                      ...cur,
+                                      technicalSkills: e.target.value
+                                        .split(',')
+                                        .map((x) => x.trim())
+                                        .filter(Boolean),
+                                    }),
+                                    false,
+                                  )
+                                }
+                                placeholder="TypeScript, React, Python, PostgreSQL"
+                                className="rounded-xl border border-[var(--fs-border)] bg-[var(--fs-bg)] p-2.5 text-xs text-[var(--fs-text)] outline-none focus:border-[var(--fs-accent)]"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {secId === 'projects' && (
+                          <div className="flex flex-col gap-3 pt-2">
+                            {resume.projects.map((proj, idx) => (
+                              <div key={proj.id} className="rounded-xl bg-[var(--fs-bg)] p-3 flex flex-col gap-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-medium">{proj.name || `Project ${idx + 1}`}</span>
+                                  <button
+                                    type="button"
+                                    aria-label="Remove project"
+                                    onClick={() =>
+                                      updateActiveResume((cur) => ({
+                                        ...cur,
+                                        projects: cur.projects.filter((item) => item.id !== proj.id),
+                                      }))
+                                    }
+                                    className="text-[var(--fs-text-secondary)] hover:text-[var(--fs-error)]"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <input
+                                    value={proj.name}
+                                    placeholder="Project name"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          projects: cur.projects.map((it) =>
+                                            it.id === proj.id ? { ...it, name: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                  <input
+                                    value={proj.techStack}
+                                    placeholder="Tools or stack"
+                                    onChange={(e) =>
+                                      updateActiveResume(
+                                        (cur) => ({
+                                          ...cur,
+                                          projects: cur.projects.map((it) =>
+                                            it.id === proj.id ? { ...it, techStack: e.target.value } : it,
+                                          ),
+                                        }),
+                                        false,
+                                      )
+                                    }
+                                    className="rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                  />
+                                </div>
+                                <div className="flex items-center justify-between pt-1">
+                                  <span className="text-[11px] text-[var(--fs-text-secondary)]">Description</span>
+                                  {proj.bullets.join(' ').trim().length > 10 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setImproveTarget({
+                                          label: `${proj.name || 'Project'} description`,
+                                          original: proj.bullets[0] || proj.bullets.join('\n'),
+                                          targetRole: resume.targetRole,
+                                          onAccept: (next) =>
+                                            updateActiveResume((cur) => ({
+                                              ...cur,
+                                              projects: cur.projects.map((it) =>
+                                                it.id === proj.id
+                                                  ? { ...it, bullets: [next, ...it.bullets.slice(1)] }
+                                                  : it,
+                                              ),
+                                            })),
+                                        })
+                                      }
+                                      className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--fs-accent)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--fs-accent)]"
+                                    >
+                                      <Sparkles className="size-3" />
+                                      Improve
+                                    </button>
+                                  )}
+                                </div>
+                                <textarea
+                                  rows={2}
+                                  value={proj.bullets.join('\n')}
+                                  onChange={(e) =>
+                                    updateActiveResume(
+                                      (cur) => ({
+                                        ...cur,
+                                        projects: cur.projects.map((it) =>
+                                          it.id === proj.id ? { ...it, bullets: e.target.value.split('\n') } : it,
+                                        ),
+                                      }),
+                                      false,
+                                    )
+                                  }
+                                  placeholder="What did you build and how does it work?"
+                                  className="w-full rounded-lg border border-[var(--fs-border)] bg-[var(--fs-surface)] p-2 text-xs outline-none focus:border-[var(--fs-accent)]"
+                                />
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateActiveResume((cur) => ({
+                                  ...cur,
+                                  projects: [
+                                    ...cur.projects,
+                                    { id: `proj-${Date.now()}`, name: '', role: '', techStack: '', link: '', bullets: [''] },
+                                  ],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fs-accent)] py-1"
+                            >
+                              <Plus className="size-3.5" />
+                              Add project
+                            </button>
+                          </div>
+                        )}
+
+                        {(['certifications', 'achievements', 'languages', 'publications', 'volunteer'] as const).includes(
+                          secId as 'certifications',
+                        ) && (
+                          <div className="pt-2">
+                            <textarea
+                              rows={3}
+                              value={(resume[secId as 'certifications'] || []).join('\n')}
+                              onChange={(e) =>
+                                updateActiveResume(
+                                  (cur) => ({
+                                    ...cur,
+                                    [secId]: e.target.value.split('\n').filter((line) => line.trim().length > 0),
+                                  }),
+                                  false,
+                                )
+                              }
+                              placeholder={`One ${SECTION_LABELS[secId].toLowerCase()} item per line...`}
+                              className="w-full rounded-xl border border-[var(--fs-border)] bg-[var(--fs-bg)] p-2.5 text-xs outline-none focus:border-[var(--fs-accent)]"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            );
+          })}
+
+          {/* Single Add Section Button */}
+          {availableOptionalToAdd.length > 0 && (
+            <div className="relative pt-1">
+              <button
+                type="button"
+                onClick={() => setAddSectionOpen((v) => !v)}
+                className="pressable w-full flex items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--fs-border)] py-2.5 text-xs font-medium text-[var(--fs-text-secondary)] hover:text-[var(--fs-text)]"
+              >
+                <Plus className="size-3.5" />
+                Add Section
+              </button>
+
+              <AnimatePresence>
+                {addSectionOpen && (
+                  <motion.div
+                    initial={reduce ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reduce ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                    transition={SPRINGS.snappy}
+                    className="mt-1.5 glass-elevated rounded-2xl p-1.5 flex flex-wrap gap-1.5"
+                  >
+                    {availableOptionalToAdd.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          updateActiveResume((cur) => ({
+                            ...cur,
+                            sectionOrder: [...cur.sectionOrder, opt.id],
+                            hiddenSections: cur.hiddenSections.filter((s) => s !== opt.id),
+                          }));
+                          setExpandedSection(opt.id);
+                          setAddSectionOpen(false);
+                        }}
+                        className="rounded-xl bg-[var(--fs-surface)] px-3 py-1.5 text-xs font-medium hover:text-[var(--fs-accent)]"
+                      >
+                        + {opt.label}
+                      </button>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-          </aside>
-        )}
+          )}
+        </section>
+
+        {/* RIGHT PANEL — Clean Opaque Sheet Preview */}
+        <section className={`flex flex-col items-center gap-3 ${mobileTab === 'edit' ? 'hidden lg:flex' : 'flex'}`}>
+          <div className="w-full overflow-x-auto flex justify-center py-2">
+            <PaperPreview resume={resume} highlightedSection={expandedSection} zoom={zoom} />
+          </div>
+
+          {/* Minimal Zoom & Page Pill */}
+          <div className="no-print glass-frosted rounded-full px-3 py-1 flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              aria-label="Zoom out"
+              onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))}
+              className="p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <ZoomOut className="size-3.5" />
+            </button>
+            <span className="tabular-nums w-10 text-center text-[11px] font-medium">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              onClick={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
+              className="p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <ZoomIn className="size-3.5" />
+            </button>
+            <span className="text-[11px] text-[var(--fs-text-secondary)] border-l border-[var(--fs-border)] pl-2">
+              Page 1
+            </span>
+          </div>
+        </section>
       </div>
+
+      {/* Contextual Template Gallery Overlay */}
+      <TemplateGalleryOverlay
+        open={templatesOpen}
+        resume={resume}
+        onClose={() => setTemplatesOpen(false)}
+        onSelect={(templateId) => {
+          const spec = getTemplateSpec(templateId);
+          updateActiveResume((cur) => ({
+            ...cur,
+            templateId: spec.id,
+            style: { ...cur.style, fontFamily: spec.defaultFont, accentColor: spec.defaultAccent },
+          }));
+          flashNotice(`Applied ${spec.name} template`);
+        }}
+      />
+
+      {/* Contextual AI Suggestion Panel */}
+      <ContextualImprovePanel target={improveTarget} onClose={() => setImproveTarget(null)} />
     </div>
+  );
+}
+
+export default function EditorPage() {
+  return (
+    <Suspense fallback={<div className="max-w-6xl mx-auto py-12 text-xs text-[var(--fs-text-secondary)]">Loading editor...</div>}>
+      <EditorWorkspace />
+    </Suspense>
   );
 }

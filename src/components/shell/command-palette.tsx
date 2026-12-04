@@ -6,18 +6,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useResumeStore } from '@/store/resume-store';
 
 const COMMANDS = [
-  { href: '/', title: 'Dashboard Overview', sub: 'Workspace home & activity' },
-  { href: '/editor', title: 'Open Document Editor', sub: '3-panel Apple Pages workspace' },
-  { href: '/create', title: 'Guided Resume Assistant', sub: 'Step-by-step creation' },
-  { href: '/analyzer', title: 'Analyze Active Resume', sub: 'Rubric breakdown & findings' },
-  { href: '/ats', title: 'Check ATS Compatibility', sub: 'Plain-text parser & structural checks' },
-  { href: '/enhancer', title: 'AI Diff Enhancer', sub: 'Before & after review without hallucination' },
-  { href: '/job-match', title: 'Tailor to Job Description', sub: 'Skill & semantic match' },
-  { href: '/templates', title: 'Browse 12 Templates', sub: 'ATS, Classic, Developer, Academic, Creative' },
-  { href: '/cover-letter', title: 'Cover Letter Generator', sub: 'Role-specific grounded letter' },
-  { href: '/profile', title: 'Career Profile & LinkedIn Tools', sub: 'Master data, Bio & Practice Interview' },
-  { href: '/versions', title: 'Version History', sub: 'Compare snapshots & score deltas' },
-  { href: '/settings', title: 'Settings & AI Providers', sub: 'Theme, OpenAI/Gemini/Claude/Ollama, Supabase' },
+  { href: '/', title: 'Home', sub: 'Workspace overview & recent resumes' },
+  { href: '/create', title: 'Create a Resume', sub: 'Start from scratch or import file' },
+  { href: '/editor', title: 'Open Resume Editor', sub: 'Edit sections & live paper preview' },
+  { href: '/analyzer', title: 'Analyze Resume', sub: 'Quality score, ATS check & job match' },
+  { href: '/resumes', title: 'My Resumes', sub: 'Saved documents & version history' },
+  { href: '/cover-letter', title: 'Cover Letter', sub: 'Draft tailored cover letter' },
+  { href: '/profile', title: 'Career Profile', sub: 'Master background details' },
+  { href: '/settings', title: 'Settings', sub: 'Theme, reduced motion & storage' },
 ];
 
 export function CommandPalette() {
