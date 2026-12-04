@@ -11,3 +11,5 @@ backend/.venv/
 *.pyc
 .DS_Store
 .vercel
+
+.vercel
